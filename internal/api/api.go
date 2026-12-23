@@ -32,6 +32,9 @@ type Server struct {
 	broker        *activity.Broker
 	readyMaxStale time.Duration
 	statsCacheTTL time.Duration
+
+	admins           []adminIdentity
+	triggerReconcile func() bool
 }
 
 func New(st *store.Store) *Server {
@@ -71,7 +74,7 @@ type route struct {
 }
 
 func (s *Server) routes() []route {
-	return []route{
+	routes := []route{
 		{"GET", "/{$}", s.index},
 		{"GET", "/healthz", s.health},
 		{"GET", "/readyz", s.ready},
@@ -88,6 +91,10 @@ func (s *Server) routes() []route {
 		{"GET", "/api/indexer", s.indexer},
 		{"GET", "/openapi.json", s.openapi},
 	}
+	for _, r := range s.adminRoutes() {
+		routes = append(routes, route{r.method, r.pattern, s.admin(r)})
+	}
+	return routes
 }
 
 // routesMux builds the route table without the metrics wrapper, so tests can
@@ -132,6 +139,8 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/activity/stream",
 			"GET /api/stats",
 			"GET /api/indexer",
+			"POST /api/admin/reconcile",
+			"GET /api/admin/audit?limit=&cursor=",
 			"GET /metrics",
 			"GET /openapi.json",
 		},

@@ -23,7 +23,8 @@ them into a Postgres read model the frontend can query.
 - **Applies** them to Postgres idempotently — the cursor and the events it
   covers commit in one transaction, and every write is a max- or upsert-style
   operation, so a crash mid-batch replays to the same state.
-- **Serves** a read-only REST API.
+- **Serves** a REST API: public reads, plus authenticated and audited admin
+  actions.
 
 ## API
 
@@ -43,6 +44,8 @@ them into a Postgres read model the frontend can query.
 | `GET /api/activity/stream` | Server-Sent Events stream of live activity (text/event-stream) |
 | `GET /api/stats` | protocol counters |
 | `GET /api/indexer` | indexing progress, lag, skipped history, last reconciliation |
+| `POST /api/admin/reconcile` | admin: start a reconciliation pass in the background (`202` with `started` or `already_running`) |
+| `GET /api/admin/audit?limit=&cursor=` | admin: the audit trail, newest first, keyset-paginated on `id` |
 | `GET /openapi.json` | OpenAPI 3.1 description of every route above; a drift test keeps it in sync |
 | `GET /metrics` | Prometheus metrics (indexer lag, event/RPC counters, request-duration histogram) |
 
@@ -62,6 +65,31 @@ the API stays fast as the index grows:
   for institutions; `grant_id DESC` for grants; `ledger DESC, seen_at DESC` for
   activity), and the cursor encodes the last row's sort keys, so pages never
   skip or duplicate rows as the underlying data changes.
+
+### Admin API and audit trail
+
+Routes under `/api/admin/` need `Authorization: Bearer <token>`, where the token
+belongs to one of the identities in `ADMIN_TOKENS`. With none configured they
+answer `503`.
+
+Every authenticated admin request, reads and failures included, appends a row to
+`admin_audit` **before** the response is sent: identity, route, method, path, IP,
+request id, SHA-256 of the request body, and response status. If the row cannot
+be written, the caller gets a `500` instead of the handler's response and the
+full entry goes to the error log; the action itself may already have run.
+
+- **Append-only.** No endpoint changes or deletes entries, and database triggers
+  reject `UPDATE`, `DELETE` and `TRUNCATE` on the table. The table's owner could
+  still drop the triggers.
+- **IP address.** `ip` is the TCP peer, which behind a proxy such as Render's is
+  the proxy. `forwarded_for` keeps the `X-Forwarded-For` header, which callers can
+  influence, so treat it as a hint.
+- **Failed authentication** goes to the service log rather than the table, so
+  anonymous callers cannot fill a table that is never pruned.
+
+New admin endpoints belong in `adminRoutes` (`internal/api/admin.go`), which
+applies the authentication and auditing. Verifying or suspending an institution
+happens on-chain in the registry contract, so this service has no endpoint for it.
 
 ## Verify in 3 minutes
 
@@ -108,6 +136,14 @@ TUITION_LIVE=1 REGISTRY_CONTRACT=… ESCROW_CONTRACT=… START_LEDGER=… \
   go test ./internal/indexer/ -run TestLiveIngestion   # full pipeline vs testnet
 ```
 
+Fuzz the store layer with adversarial SQL input (each target boots its own
+Postgres; plain `go test` replays the seed inputs):
+
+```bash
+go test ./internal/store -run='^$' -fuzz='^FuzzReadParams$' -fuzztime=30s -parallel=4
+go test ./internal/store -run='^$' -fuzz='^FuzzWriteParams$' -fuzztime=30s -parallel=4
+```
+
 ## Reconciliation
 
 The indexer builds its view from events alone, which is correct only if it sees
@@ -145,7 +181,8 @@ the indexer may go without advancing before `/readyz` reports not-ready,
 default 120), `DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
 database connection on boot before exiting, so a database that is still waking
 or was just recreated does not crash-loop the service; default 60, 0 to fail
-fast).
+fast), `ADMIN_TOKENS` (comma-separated `name:token` pairs, one per admin, tokens
+at least 32 characters; empty disables the admin API).
 
 ## Deployment
 

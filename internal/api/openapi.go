@@ -17,8 +17,13 @@ func openAPISpec() map[string]any {
 		"servers": []map[string]any{
 			{"url": "/", "description": "This service"},
 		},
-		"paths":      openAPIPaths(),
-		"components": map[string]any{"schemas": openAPISchemas()},
+		"paths": openAPIPaths(),
+		"components": map[string]any{
+			"schemas": openAPISchemas(),
+			"securitySchemes": map[string]any{
+				"adminToken": map[string]any{"type": "http", "scheme": "bearer"},
+			},
+		},
 	}
 }
 
@@ -169,6 +174,36 @@ func openAPIPaths() map[string]any {
 				"responses":   map[string]any{"200": responseRef("IndexerStatus")},
 			},
 		},
+		"/api/admin/reconcile": map[string]any{
+			"post": map[string]any{
+				"summary":     "Start a reconciliation pass (admin, audited)",
+				"operationId": "adminReconcile",
+				"security":    adminSecurity(),
+				"responses": map[string]any{
+					"202": responseRef("Status"),
+					"401": errorResponse(),
+					"413": errorResponse(),
+					"503": errorResponse(),
+				},
+			},
+		},
+		"/api/admin/audit": map[string]any{
+			"get": map[string]any{
+				"summary":     "Append-only trail of admin actions, newest first (admin, audited)",
+				"operationId": "listAdminAudit",
+				"security":    adminSecurity(),
+				"parameters": []map[string]any{
+					queryParam("limit", "Maximum number of entries to return (default 50)"),
+					queryParam("cursor", "Opaque cursor from the previous page's next_cursor"),
+				},
+				"responses": map[string]any{
+					"200": responseRef("AdminAuditPage"),
+					"400": errorResponse(),
+					"401": errorResponse(),
+					"503": errorResponse(),
+				},
+			},
+		},
 		"/openapi.json": map[string]any{
 			"get": map[string]any{
 				"summary":     "This OpenAPI 3.1 document",
@@ -313,6 +348,30 @@ func openAPISchemas() map[string]any {
 				"terms_refunded":     integer(),
 			},
 		},
+		"AdminAudit": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":            integer(),
+				"at":            map[string]any{"type": "string", "format": "date-time"},
+				"actor":         str(),
+				"action":        str(),
+				"method":        str(),
+				"path":          str(),
+				"ip":            str(),
+				"forwarded_for": str(),
+				"request_id":    str(),
+				"body_sha256":   str(),
+				"status":        integer(),
+			},
+		},
+		"AdminAuditPage": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"items":       arrayOf("AdminAudit"),
+				"next_cursor": str(),
+				"next_url":    str(),
+			},
+		},
 		"IndexerStatus": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -351,6 +410,11 @@ func errorResponse() map[string]any {
 			},
 		},
 	}
+}
+
+// adminSecurity marks an operation as requiring an admin bearer token.
+func adminSecurity() []map[string]any {
+	return []map[string]any{{"adminToken": []string{}}}
 }
 
 func queryParam(name, desc string) map[string]any {

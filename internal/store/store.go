@@ -110,7 +110,7 @@ func retryUntil(ctx context.Context, maxWait, initialBackoff, maxBackoff time.Du
 func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) migrate(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, schema)
+	_, err := s.pool.Exec(ctx, schema+auditSchema)
 	return err
 }
 

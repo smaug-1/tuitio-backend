@@ -24,6 +24,7 @@ type Config struct {
 	DBConnectMaxWaitSeconds  int // how long to retry the initial DB connection on boot
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
+	AdminTokens              map[string]string // identity name -> bearer token; empty = admin API disabled
 }
 
 // Load reads configuration and fails fast on anything missing or malformed.
@@ -113,7 +114,45 @@ func Load() (Config, error) {
 	}
 	c.DBMaxConnLifetimeSeconds = dbMaxLife
 
+	c.AdminTokens, err = parseAdminTokens(os.Getenv("ADMIN_TOKENS"))
+	if err != nil {
+		return c, err
+	}
+
 	return c, nil
+}
+
+// minAdminTokenLen rejects tokens short enough to guess.
+const minAdminTokenLen = 32
+
+// parseAdminTokens reads comma-separated name:token pairs. Each admin gets their
+// own token so the audit trail can say who acted; a token shared by two names
+// would make that ambiguous, so it is refused. Errors never include a token.
+func parseAdminTokens(raw string) (map[string]string, error) {
+	tokens := map[string]string{}
+	owners := map[string]string{}
+	for i, pair := range strings.Split(raw, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, token, ok := strings.Cut(pair, ":")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("ADMIN_TOKENS entry %d must be name:token", i+1)
+		}
+		if len(token) < minAdminTokenLen {
+			return nil, fmt.Errorf("ADMIN_TOKENS: token for %q must be at least %d characters", name, minAdminTokenLen)
+		}
+		if _, dup := tokens[name]; dup {
+			return nil, fmt.Errorf("ADMIN_TOKENS: duplicate identity %q", name)
+		}
+		if other, dup := owners[token]; dup {
+			return nil, fmt.Errorf("ADMIN_TOKENS: %q and %q share a token", other, name)
+		}
+		tokens[name] = token
+		owners[token] = name
+	}
+	return tokens, nil
 }
 
 func getenv(key, fallback string) string {
