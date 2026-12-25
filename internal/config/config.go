@@ -13,6 +13,7 @@ type Config struct {
 	RpcURL                   string
 	RegistryContract         string
 	EscrowContract           string
+	IndexerEnabled           bool
 	StartLedger              uint32
 	PollSeconds              int
 	ReconcileIntervalSeconds int // 0 = automatic periodic pass disabled
@@ -25,6 +26,13 @@ type Config struct {
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
 	AdminTokens              map[string]string // identity name -> bearer token; empty = admin API disabled
+	WebhookMaxAttempts       int
+	WebhookBaseBackoffSecs   int
+	WebhookPollSeconds       int
+	AuthEnabled              bool   // require credentials on /api/*
+	AuthJWKSURL              string // RS256 JWKS endpoint; empty disables JWT
+	AuthIssuer               string // optional expected iss claim
+	AuthAudience             string // optional expected aud claim
 }
 
 // Load reads configuration and fails fast on anything missing or malformed.
@@ -34,6 +42,7 @@ func Load() (Config, error) {
 		RpcURL:           os.Getenv("SOROBAN_RPC_URL"),
 		RegistryContract: os.Getenv("REGISTRY_CONTRACT"),
 		EscrowContract:   os.Getenv("ESCROW_CONTRACT"),
+		IndexerEnabled:   true,
 		Port:             getenv("PORT", "8080"),
 		Host:             getenv("HOST", "0.0.0.0"),
 	}
@@ -46,6 +55,11 @@ func Load() (Config, error) {
 	if c.RegistryContract == "" || c.EscrowContract == "" {
 		return c, fmt.Errorf("REGISTRY_CONTRACT and ESCROW_CONTRACT are required")
 	}
+	indexerEnabled, err := strconv.ParseBool(getenv("INDEXER_ENABLED", "true"))
+	if err != nil {
+		return c, fmt.Errorf("INDEXER_ENABLED must be a boolean")
+	}
+	c.IndexerEnabled = indexerEnabled
 
 	var allowedOrigins []string
 	if raw := os.Getenv("ALLOWED_ORIGINS"); raw != "" {
@@ -119,7 +133,50 @@ func Load() (Config, error) {
 		return c, err
 	}
 
+	whAttempts, err := strconv.Atoi(getenv("WEBHOOK_MAX_ATTEMPTS", "5"))
+	if err != nil || whAttempts < 1 {
+		return c, fmt.Errorf("WEBHOOK_MAX_ATTEMPTS must be a positive integer")
+	}
+	c.WebhookMaxAttempts = whAttempts
+
+	whBackoff, err := strconv.Atoi(getenv("WEBHOOK_BASE_BACKOFF_SECONDS", "5"))
+	if err != nil || whBackoff < 1 {
+		return c, fmt.Errorf("WEBHOOK_BASE_BACKOFF_SECONDS must be a positive integer (seconds)")
+	}
+	c.WebhookBaseBackoffSecs = whBackoff
+
+	whPoll, err := strconv.Atoi(getenv("WEBHOOK_POLL_SECONDS", "2"))
+	if err != nil || whPoll < 1 {
+		return c, fmt.Errorf("WEBHOOK_POLL_SECONDS must be a positive integer (seconds)")
+	}
+	c.WebhookPollSeconds = whPoll
+
+	// Authentication is on by default: /api/* requires an API key or JWT out of
+	// the box. AUTH_ENABLED=false is the explicit opt-out for local development
+	// or a deliberately public instance.
+	authEnabled, err := strconv.ParseBool(getenv("AUTH_ENABLED", "true"))
+	if err != nil {
+		return c, fmt.Errorf("AUTH_ENABLED must be a boolean")
+	}
+	c.AuthEnabled = authEnabled
+	c.AuthJWKSURL = strings.TrimSpace(os.Getenv("AUTH_JWKS_URL"))
+	c.AuthIssuer = strings.TrimSpace(os.Getenv("AUTH_ISSUER"))
+	c.AuthAudience = strings.TrimSpace(os.Getenv("AUTH_AUDIENCE"))
+	if c.AuthJWKSURL != "" && !strings.HasPrefix(c.AuthJWKSURL, "https://") && !strings.HasPrefix(c.AuthJWKSURL, "http://") {
+		return c, fmt.Errorf("AUTH_JWKS_URL must be an http(s) URL")
+	}
 	return c, nil
+}
+
+// AuthMode describes how /api/* is protected, for the boot log.
+func (c Config) AuthMode() string {
+	if !c.AuthEnabled {
+		return "disabled"
+	}
+	if c.AuthJWKSURL == "" {
+		return "api-key only"
+	}
+	return "jwt+api-key"
 }
 
 // minAdminTokenLen rejects tokens short enough to guess.

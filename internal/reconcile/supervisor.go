@@ -2,7 +2,7 @@ package reconcile
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -50,12 +50,12 @@ func (s *Supervisor) Trigger(ctx context.Context) bool {
 		}()
 		report, err := s.run(ctx)
 		if err != nil {
-			log.Printf("reconcile supervisor: pass failed: %v", err)
+			slog.Default().ErrorContext(ctx, "reconcile supervisor pass failed", "error", err)
 			return
 		}
 		repaired := report.GrantsRepaired + report.TermsRepaired + report.InstitutionsRepaired
 		if err := s.record(ctx, repaired); err != nil {
-			log.Printf("reconcile supervisor: record outcome: %v", err)
+			slog.Default().ErrorContext(ctx, "reconcile supervisor record outcome", "error", err)
 		}
 	}()
 	return true
